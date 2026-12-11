@@ -1,0 +1,518 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+}
+
+// ==================== ENUMS ====================
+
+enum UserRole {
+  CLIENT
+  SUPER_ADMIN
+  COMMERCIAL_AGENT
+  DOCUMENT_AGENT
+  CIRCUIT_MANAGER
+  SUPPORT
+}
+
+enum AccountStatus {
+  PENDING_VERIFICATION
+  ACTIVE
+  SUSPENDED
+}
+
+enum ClientType {
+  ADULT
+  MINOR_ATTACHED
+  FAMILY
+  COMPANY
+  GROUP
+}
+
+enum PaymentMethodType {
+  WAVE
+  ORANGE_MONEY
+  MTN_MOMO
+  MOOV_MONEY
+  CARD
+  CASH_AGENCY
+}
+
+enum PaymentStatus {
+  INITIATED
+  PENDING
+  CONFIRMED
+  FAILED
+  EXPIRED
+  REFUNDED
+}
+
+enum LedgerEntryType {
+  DEPOSIT_ONLINE      // Dépôt via GeniusPay
+  DEPOSIT_CASH        // Dépôt physique en agence
+  BOOKING_ALLOCATION  // Affectation vers un circuit / réservation
+  PROJECT_TRANSFER    // Report 100 % sans frais vers un autre projet
+  PENALTY_FEE         // Retenue fixe 40 000 FCFA (résiliation > 6 mois)
+  OPENING_FEE         // Frais d'ouverture dossier admin (30 000 FCFA)
+  REFUND_OUT          // Restitution client
+  ADJUSTMENT          // Écriture de correction tracée
+}
+
+enum CircuitStatus {
+  DRAFT
+  PUBLISHED
+  OPEN
+  FULL
+  CONFIRMED
+  COMPLETED
+  CANCELLED
+}
+
+enum BookingStatus {
+  REQUESTED
+  UNDER_REVIEW
+  PARTIALLY_FUNDED
+  CONFIRMED
+  CANCELLED
+}
+
+enum AdminCaseType {
+  PASSPORT_NEW
+  PASSPORT_RENEWAL
+  VISA
+  INSURANCE
+  HOTEL_BOOKING
+  FLIGHT_TICKET
+  OTHER
+}
+
+enum AdminCaseStatus {
+  TO_COMPLETE
+  SUBMITTED
+  UNDER_REVIEW
+  MISSING_DOCS
+  TRANSMITTED
+  IN_PROGRESS
+  APPROVED
+  REJECTED
+  WITHDRAWN
+  EXPIRED
+}
+
+enum DocumentType {
+  CNI
+  PASSPORT
+  ID_PHOTO
+  BIRTH_CERTIFICATE
+  PARENTAL_CONSENT
+  PROOF_OF_ADDRESS
+  OTHER
+}
+
+enum DocumentStatus {
+  PENDING
+  APPROVED
+  REJECTED
+  EXPIRED
+}
+
+enum OfferCategory {
+  TOUR_CIRCUIT
+  TRAVEL
+  HOTEL_STAY
+  TRAVEL_PACKAGE
+  TICKETING_TRANSPORT
+  ACTIVITY_EXCURSION
+}
+
+enum NotificationType {
+  WALLET_DEPOSIT
+  BOOKING
+  CASE
+  SUPPORT
+  CIRCUIT
+  AD_PROMO
+  SYSTEM
+}
+
+enum CircuitScope {
+  DOMESTIC
+  INTERNATIONAL
+}
+
+enum CircuitGroupMode {
+  INDIVIDUAL
+  GROUP
+  BOTH
+}
+
+enum CircuitPrivacyMode {
+  PRIVATE
+  COLLECTIVE
+  BOTH
+}
+
+enum SupportMode {
+  AI_ACTIVE
+  ESCALATED_TO_HUMAN
+  HUMAN_ACTIVE
+  RESOLVED
+}
+
+enum SupportSenderRole {
+  CLIENT
+  AI
+  HUMAN_AGENT
+}
+
+// ==================== UTILISATEURS & AUTH ====================
+
+model User {
+  id            String        @id @default(uuid())
+  email         String        @unique
+  phone         String?       @unique
+  role          UserRole      @default(CLIENT)
+  status        AccountStatus @default(PENDING_VERIFICATION)
+  language      String        @default("fr") // "fr" | "en"
+  permissions   Json?         // Matrice granulaire configurable par SUPER_ADMIN
+  createdAt     DateTime      @default(now())
+  updatedAt     DateTime      @updatedAt
+  circuitReviews               CircuitReview[]
+  circuitLikes                 CircuitLike[]
+  circuitFavorites             CircuitFavorite[]
+  expoPushToken String?
+  notifications Notification[]
+
+  profile                      ClientProfile?
+  wallet                       TravelWallet?
+  otpCodes                     OtpCode[]
+  bookings                     Booking[]
+  adminCases                   AdminCase[]
+  auditLogs                    AuditLog[]            @relation("AuditActor")
+  supportConversations         SupportConversation[] @relation("ClientSupportConversations")
+  assignedSupportConversations SupportConversation[] @relation("AgentSupportConversations")
+  teamPermission               TeamPermission?
+}
+
+model OtpCode {
+  id         String    @id @default(uuid())
+  userId     String
+  user       User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  codeHash   String
+  attempts   Int       @default(0)
+  expiresAt  DateTime
+  consumedAt DateTime?
+  createdAt  DateTime  @default(now())
+
+  @@index([userId, expiresAt])
+}
+
+model ClientProfile {
+  id             String     @id @default(uuid())
+  userId         String     @unique
+  user           User       @relation(fields: [userId], references: [id], onDelete: Cascade)
+  firstName      String?
+  lastName       String?
+  birthDate      DateTime?
+  address        String?
+  city           String?
+  country        String?
+  idNumber       String?
+  clientType     ClientType @default(ADULT)
+  guardianUserId String?    // Pour mineur rattaché à un parent
+  createdAt      DateTime   @default(now())
+  updatedAt      DateTime   @updatedAt
+}
+
+model TeamPermission {
+  id                 String   @id @default(uuid())
+  userId             String   @unique
+  user               User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  grantedPermissions String[] @default([])
+  revokedPermissions String[] @default([])
+  assignedTasks      String[] @default([])
+  updatedAt          DateTime @updatedAt
+}
+
+// ==================== PORTEFEUILLE VOYAGE & PAIEMENTS ====================
+
+model TravelWallet {
+  id             String    @id @default(uuid())
+  userId         String    @unique
+  user           User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  currency       String    @default("XOF")
+  firstDepositAt DateTime? // Sert à vérifier la règle des 6 mois de cotisation
+  createdAt      DateTime  @default(now())
+  updatedAt      DateTime  @updatedAt
+
+  ledgerEntries  LedgerEntry[]
+  paymentIntents PaymentIntent[]
+}
+
+model PaymentIntent {
+  id                String            @id @default(uuid())
+  reference         String            @unique // Référence interne unique (idempotence)
+  externalReference String?           @unique // Référence retournée par GeniusPay
+  walletId          String
+  wallet            TravelWallet      @relation(fields: [walletId], references: [id])
+  method            PaymentMethodType
+  grossAmount       Int               // Montant total payé par le client (FCFA)
+  aggregatorFee     Int               // Frais GeniusPay/opérateur affichés avant paiement
+  netCreditedAmount Int               // Montant net crédité sur le portefeuille (>= 5000)
+  currency          String            @default("XOF")
+  status            PaymentStatus     @default(INITIATED)
+  checkoutUrl       String?
+  validatedByUserId String?           // Obligatoire pour CASH_AGENCY (agent back-office)
+  rawWebhookPayload Json?
+  confirmedAt       DateTime?
+  createdAt         DateTime          @default(now())
+  updatedAt         DateTime          @updatedAt
+
+  ledgerEntry       LedgerEntry?
+
+  @@index([status, createdAt])
+}
+
+model LedgerEntry {
+  id              String         @id @default(uuid())
+  walletId        String
+  wallet          TravelWallet   @relation(fields: [walletId], references: [id])
+  paymentIntentId String?        @unique
+  paymentIntent   PaymentIntent? @relation(fields: [paymentIntentId], references: [id])
+  bookingId       String?
+  booking         Booking?       @relation(fields: [bookingId], references: [id])
+  adminCaseId     String?
+  adminCase       AdminCase?     @relation(fields: [adminCaseId], references: [id])
+  type            LedgerEntryType
+  amount          Int            // Positif = crédit, Négatif = débit (en FCFA)
+  receiptNumber   String         @unique
+  receiptPdfPath  String?        // Chemin privé Supabase Storage
+  note            String?
+  createdByUserId String
+  createdAt       DateTime       @default(now())
+
+  @@index([walletId, createdAt])
+}
+
+// ==================== CIRCUITS & RÉSERVATIONS ====================
+
+model Circuit {
+  id                   String        @id @default(cuid())
+  title                String
+  destination          String
+  description          String?
+  category             OfferCategory @default(TOUR_CIRCUIT)
+  status               CircuitStatus @default(DRAFT)
+  imageUrl             String?
+  images               String[]      @default([])
+  price                Int           // Tarif de référence / base (FCFA)
+  individualPrice      Int?          // Tarif individuel (FCFA)
+  couplePrice          Int?          // Tarif couple (FCFA)
+  totalCapacity        Int?          // Nombre total de personnes / places prévues
+  seatsAvailable       Int?          // Places encore disponibles
+  registrationStartAt  DateTime?     // Date début inscription (calendrier back-office)
+  registrationEndAt    DateTime?     // Date fin inscription (calendrier back-office)
+  circuitDate          DateTime?     // Date du circuit / départ (calendrier back-office)
+  roundTripTransport   Boolean       @default(true)
+  mealsIncluded        Boolean       @default(true)
+  guidedToursAndWalks  Boolean       @default(true)
+  tourGuideIncluded    Boolean       @default(true)
+  createdAt            DateTime      @default(now())
+  updatedAt            DateTime      @updatedAt
+  bookings             Booking[]
+  durationDays         Int?
+  durationLabel        String?
+  circuitType          String?
+  scope                CircuitScope     @default(INTERNATIONAL)
+  groupMode            CircuitGroupMode @default(BOTH)
+  privacyMode          CircuitPrivacyMode @default(COLLECTIVE)
+  isComparable         Boolean          @default(true)
+  departureDates       DateTime[]       @default([])
+  averageRating        Float            @default(0)
+  reviewsCount         Int              @default(0)
+  likesCount           Int              @default(0)
+  reviews              CircuitReview[]
+  likes                CircuitLike[]
+  favorites            CircuitFavorite[]
+}
+
+model Notification {
+  id           String           @id @default(uuid())
+  userId       String
+  user         User             @relation(fields: [userId], references: [id], onDelete: Cascade)
+  type         NotificationType @default(SYSTEM)
+  title        String
+  body         String
+  targetScreen String?
+  metadata     Json?
+  readAt       DateTime?
+  createdAt    DateTime         @default(now())
+
+  @@index([userId, createdAt])
+  @@index([userId, readAt])
+} 
+
+model Booking {
+  id              String        @id @default(uuid())
+  reference       String        @unique
+  ticketCode      String?       @unique // Code de retrait billet / ticket une fois soldé
+  userId          String
+  user            User          @relation(fields: [userId], references: [id])
+  circuitId       String
+  circuit         Circuit       @relation(fields: [circuitId], references: [id])
+  partySize       Int           @default(1) // Nombre de personnes réservées
+  agreedPrice     Int           // Prix validé par l'agence
+  allocatedAmount Int           @default(0)
+  targetDeadline  DateTime      // Échéance définie par le client (max 1 à 2 ans)
+  status          BookingStatus @default(REQUESTED)
+  confirmedById   String?
+  cancelledReason String?
+  createdAt       DateTime      @default(now())
+  updatedAt       DateTime      @updatedAt
+
+  ledgerEntries   LedgerEntry[]
+}
+
+//========================Nouveau model===================================
+
+model CircuitReview {
+  id        String   @id @default(uuid())
+  userId    String
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  circuitId String
+  circuit   Circuit  @relation(fields: [circuitId], references: [id], onDelete: Cascade)
+  rating    Int
+  comment   String?
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@unique([userId, circuitId])
+  @@index([circuitId])
+}
+
+model CircuitLike {
+  id        String   @id @default(uuid())
+  userId    String
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  circuitId String
+  circuit   Circuit  @relation(fields: [circuitId], references: [id], onDelete: Cascade)
+  createdAt DateTime @default(now())
+
+  @@unique([userId, circuitId])
+  @@index([circuitId])
+}
+
+model CircuitFavorite {
+  id        String   @id @default(uuid())
+  userId    String
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  circuitId String
+  circuit   Circuit  @relation(fields: [circuitId], references: [id], onDelete: Cascade)
+  createdAt DateTime @default(now())
+
+  @@unique([userId, circuitId])
+  @@index([userId])
+}
+// ==================== DOSSIERS ADMINISTRATIFS & DOCUMENTS ====================
+
+model AdminCase {
+  id             String          @id @default(uuid())
+  reference      String          @unique
+  userId         String
+  user           User            @relation(fields: [userId], references: [id])
+  type           AdminCaseType
+  destination    String?
+  openingFeePaid Boolean         @default(false) // 30 000 FCFA non remboursables
+  appointmentAt  DateTime?
+  status         AdminCaseStatus @default(TO_COMPLETE)
+  agencyNotes    String?
+  createdAt      DateTime        @default(now())
+  updatedAt      DateTime        @updatedAt
+
+  documents      CaseDocument[]
+  ledgerEntries  LedgerEntry[]
+}
+
+model CaseDocument {
+  id            String         @id @default(uuid())
+  adminCaseId   String
+  adminCase     AdminCase      @relation(fields: [adminCaseId], references: [id], onDelete: Cascade)
+  type          DocumentType
+  storagePath   String         // Bucket privé Supabase (accès par URL signée temporaire)
+  mimeType      String
+  status        DocumentStatus @default(PENDING)
+  rejectionNote String?
+  expiresAt     DateTime?
+  verifiedById  String?
+  createdAt     DateTime       @default(now())
+  updatedAt     DateTime       @updatedAt
+}
+
+// ==================== PUBLICITÉS MOBILES & JOURNAL D'AUDIT ====================
+
+model MobileAd {
+  id        String    @id @default(uuid())
+  title     String
+  subtitle  String?
+  imageUrl  String
+  placement String    @default("HOME_BANNER")
+  targetUrl String?
+  isActive  Boolean   @default(true)
+  priority  Int       @default(1)
+  startsAt  DateTime?
+  expiresAt DateTime?
+  createdAt DateTime  @default(now())
+  updatedAt DateTime  @updatedAt
+
+  @@index([isActive, priority])
+}
+
+model AuditLog {
+  id         String   @id @default(uuid())
+  actorId    String
+  actor      User     @relation("AuditActor", fields: [actorId], references: [id])
+  action     String   // ex: "CASH_DEPOSIT_VALIDATED", "BOOKING_CONFIRMED", "CONTRACT_RESCINDED"
+  entityType String   // ex: "PaymentIntent", "Booking", "AdminCase"
+  entityId   String
+  oldValue   Json?
+  newValue   Json?
+  ipAddress  String?
+  createdAt  DateTime @default(now())
+
+  @@index([entityType, entityId])
+  @@index([createdAt])
+}
+
+model SupportConversation {
+  id               String           @id @default(uuid())
+  userId           String
+  user             User             @relation("ClientSupportConversations", fields: [userId], references: [id], onDelete: Cascade)
+  subject          String
+  mode             SupportMode      @default(AI_ACTIVE)
+  assignedAgentId  String?
+  assignedAgent    User?            @relation("AgentSupportConversations", fields: [assignedAgentId], references: [id], onDelete: SetNull)
+  escalationReason String?
+  createdAt        DateTime         @default(now())
+  updatedAt        DateTime         @updatedAt
+
+  messages         SupportMessage[]
+
+  @@index([userId])
+  @@index([mode])
+}
+
+model SupportMessage {
+  id               String              @id @default(uuid())
+  conversationId   String
+  conversation     SupportConversation @relation(fields: [conversationId], references: [id], onDelete: Cascade)
+  senderRole       SupportSenderRole
+  senderUserId     String?
+  content          String
+  escalated        Boolean             @default(false)
+  escalationReason String?
+  createdAt        DateTime            @default(now())
+
+  @@index([conversationId])
+}
