@@ -3,9 +3,18 @@
   "version": "1.0.0",
   "type": "module",
   "description": "",
-  "main": "index.js",
+  "main": "dist/server.js",
+  "scripts": {
+    "dev": "tsx watch src/server.ts",
+    "build": "tsc",
+    "start": "node dist/server.js"
+  },
+  "keywords": [],
+  "author": "",
+  "license": "ISC",
   "dependencies": {
     "@prisma/adapter-pg": "^7.10.1",
+    "@prisma/client": "^7.10.1",
     "accepts": "^2.0.0",
     "buffer-equal-constant-time": "^1.0.1",
     "bytes": "^3.1.2",
@@ -80,16 +89,7 @@
     "vary": "^1.1.2",
     "wrappy": "^1.0.2"
   },
-  "scripts": {
-    "dev": "tsx watch src/server.ts",
-    "build": "tsc",
-    "start": "node dist/src/server.js"
-  },
-  "keywords": [],
-  "author": "",
-  "license": "ISC",
   "devDependencies": {
-    "@prisma/client": "^7.10.1",
     "@types/cors": "^2.8.19",
     "@types/express": "^5.0.6",
     "@types/jsonwebtoken": "^9.0.10",
